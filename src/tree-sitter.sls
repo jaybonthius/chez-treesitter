@@ -63,6 +63,9 @@
     query-cursor-containing-point-range-set! query-cursor-max-start-depth-set!)
   (import (chezscheme))
 
+  ;; The shared object is built beside this library's compiled object, or,
+  ;; for a program that keeps compiled code out of the library's folder,
+  ;; beside its source (make OBJ=. src/tree-sitter/libchez-tree-sitter.so).
   (define shared-object
     (unless (foreign-entry? "chez_ts_live_bytes")
       (let ([name "tree-sitter/libchez-tree-sitter.so"])
@@ -71,8 +74,8 @@
             [(null? directories)
              (errorf 'tree-sitter "~a is in none of the library directories ~s" name
                (library-directories))]
-            [(file-exists? (path-build (cdar directories) name))
-             (load-shared-object (path-build (cdar directories) name))]
+            [(find file-exists? (list (path-build (cdar directories) name) (path-build (caar directories) name)))
+             => load-shared-object]
             [else (loop (cdr directories))])))))
 
   (define-condition-type &language-load-error &error
