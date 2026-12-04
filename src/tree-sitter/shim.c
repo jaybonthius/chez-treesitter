@@ -136,10 +136,9 @@ EXPORT uint32_t chez_ts_layout(uint32_t which) {
   }
 }
 
-/* dlopen, glibc's and macOS's alike, hands back the object already loaded
-   under a name even after the file at that name is rebuilt, which would
-   silently give the old grammar; each loaded grammar's file identity tells
-   the two apart. */
+/* glibc's dlopen hands back the object already loaded under a name even
+   after the file at that name is rebuilt, which would silently give the old
+   grammar; each loaded grammar's file identity tells the two apart. */
 typedef struct loaded_grammar {
   void *handle;
   const void *language_function;
@@ -575,7 +574,13 @@ EXPORT regex_t *chez_ts_regex_new(const char *pattern, char *error, uint32_t err
     snprintf(error, error_size, "out of memory");
     return NULL;
   }
-  int status = regcomp(re, pattern, REG_EXTENDED | REG_NOSUB);
+  int flags = REG_EXTENDED | REG_NOSUB;
+#ifdef REG_ENHANCED
+  /* macOS reads \w, \s and \b only in its enhanced syntax; glibc's extended
+     syntax reads them always. */
+  flags |= REG_ENHANCED;
+#endif
+  int status = regcomp(re, pattern, flags);
   if (status != 0) {
     regerror(status, re, error, error_size);
     free(re);

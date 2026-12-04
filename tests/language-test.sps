@@ -51,23 +51,27 @@
   (call-with-port (open-file-output-port path (file-options no-fail))
     (lambda (port) (put-bytevector port bytes))))
 
-(test "a grammar rebuilt at a path it was loaded from raises a load error"
+;; glibc's loader hands back the object already loaded under the path,
+;; which the library refuses; macOS's loads the rebuilt file afresh.
+(test "a grammar rebuilt at a path it was loaded from never gives the old grammar"
   (let* ([directory (path-parent (grammar-path "json"))]
          [path (path-build directory "rebuilt.so")]
          [staged (path-build directory "rebuilt-staged.so")]
          [moved (path-build directory "rebuilt-moved.so")])
+    (define (outcome name)
+      (guard (c [(language-load-error? c)
+                 (check-equal? path (language-load-error-path c))
+                 (if (string-contains? (condition-message c) "changed since it was loaded")
+                     'changed
+                     'refused)])
+        (language-name (load-language path name))))
     (write-file path (read-file (grammar-path "json")))
     (check-equal? "json" (language-name (load-language path "json")))
     (check-equal? "json" (language-name (load-language path "json")))
     (write-file staged (read-file (grammar-path "python")))
     (rename-file staged path)
-    (for-each
-      (lambda (name)
-        (let ([c (raised (lambda () (load-language path name)))])
-          (check (language-load-error? c))
-          (check-equal? path (language-load-error-path c))
-          (check (string-contains? (condition-message c) "changed since it was loaded"))))
-      '("json" "python"))
+    (check (memq (outcome "json") '(changed refused)))
+    (check (member (outcome "python") '(changed "python")))
     (rename-file path moved)
     (check-equal? "python" (language-name (load-language moved "python")))
     (delete-file moved)))
