@@ -1297,7 +1297,7 @@
     (nongenerative)
     (sealed #t)
     (fields address language source (immutable capture-names %query-capture-names) patterns
-      handler))
+      handler owner))
 
   (define (check-query who x) (check who query? x "a query"))
 
@@ -1354,48 +1354,41 @@
               [else "query incompatible with the language"]))))
       (query-from-address who language bytes address handler)))
 
+  ;; The collector owns the query and its regular expressions from the
+  ;; start, through an owner the finished query keeps, so a raise anywhere
+  ;; in the compile leaves them to the collector and nothing frees them
+  ;; while code that a returning handler resumes still uses them.
   (define (query-from-address who language bytes address handler)
-    (let ([regexes '()] [done? #f])
-      (define (compile-regex! pattern fail)
-        (let* ([message (make-bytevector 256 0)]
-               [posix (rust-regex->posix pattern
-                        (lambda (what)
-                          (fail (format "regular expression ~s uses ~a, which is not supported"
-                                  pattern what))))]
-               [regex (%regex-new (string->utf8 (string-append posix "\x0;")) message
-                        (bytevector-length message))])
-          (when (eqv? regex 0)
-            (fail (format "invalid regular expression ~s: ~a" pattern
-                    (bytevector-c-string message))))
-          (set! regexes (cons regex regexes))
-          regex))
-      (dynamic-wind
-        void
-        (lambda ()
-          (let* ([capture-names (query-strings address (%query-capture-count address)
-                                  %query-capture-name)]
-                 [strings (query-strings address (%query-string-count address) %query-string-value)]
-                 [patterns
-                  (let ([count (%query-pattern-count address)])
-                    (do ([i 0 (fx+ i 1)]
-                         [acc '() (cons (read-pattern who address bytes i capture-names strings
-                                          handler compile-regex!)
-                                        acc)])
-                        ((fx= i count) (list->vector (reverse acc)))))]
-                 [query (%make-query address language bytes capture-names patterns handler)])
-            (let ([regexes regexes])
-              (owned query address
-                (lambda (address)
-                  (for-each %regex-free regexes)
-                  (%query-delete address))))
-            (set! done? #t)
-            query))
-        ;; Freed once: a guard's re-raise runs the winder again.
-        (lambda ()
-          (unless done?
-            (set! done? #t)
-            (for-each %regex-free regexes)
-            (%query-delete address))))))
+    (let ([owner (list 'query)] [regexes (box '())])
+      (owned owner address
+        (lambda (address)
+          (for-each %regex-free (unbox regexes))
+          (%query-delete address)))
+      (let ()
+        (define (compile-regex! pattern fail)
+          (let* ([message (make-bytevector 256 0)]
+                 [posix (rust-regex->posix pattern
+                          (lambda (what)
+                            (fail (format "regular expression ~s uses ~a, which is not supported"
+                                    pattern what))))]
+                 [regex (%regex-new (string->utf8 (string-append posix "\x0;")) message
+                          (bytevector-length message))])
+            (when (eqv? regex 0)
+              (fail (format "invalid regular expression ~s: ~a" pattern
+                      (bytevector-c-string message))))
+            (set-box! regexes (cons regex (unbox regexes)))
+            regex))
+        (let* ([capture-names (query-strings address (%query-capture-count address)
+                                %query-capture-name)]
+               [strings (query-strings address (%query-string-count address) %query-string-value)]
+               [patterns
+                (let ([count (%query-pattern-count address)])
+                  (do ([i 0 (fx+ i 1)]
+                       [acc '() (cons (read-pattern who address bytes i capture-names strings
+                                        handler compile-regex!)
+                                      acc)])
+                      ((fx= i count) (list->vector (reverse acc)))))])
+          (%make-query address language bytes capture-names patterns handler owner)))))
 
   (define (query-strings address count ref)
     (let ([v (make-vector count)] [size (out-u32)])
