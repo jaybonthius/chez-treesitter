@@ -138,10 +138,11 @@ EXPORT uint32_t chez_ts_layout(uint32_t which) {
 
 /* glibc's dlopen hands back the object already loaded under a name even
    after the file at that name is rebuilt, which would silently give the old
-   grammar; each loaded grammar's file identity tells the two apart. */
+   grammar. So each loaded object keeps the identity its path's file had,
+   and a load whose path now names another file is refused. macOS's loader
+   matches by file, so there the path's file is always the object's. */
 typedef struct loaded_grammar {
   void *handle;
-  const void *language_function;
   dev_t device;
   ino_t inode;
   struct timespec modified;
@@ -159,12 +160,6 @@ static struct timespec modified_time(const struct stat *file) {
 #endif
 }
 
-/* dladdr, since glibc's dlinfo has no macOS counterpart. */
-static int grammar_file(const void *function, struct stat *file) {
-  Dl_info info;
-  return dladdr(function, &info) != 0 && info.dli_fname && stat(info.dli_fname, file) == 0;
-}
-
 static int same_file(const loaded_grammar *g, const struct stat *file) {
   struct timespec modified = modified_time(file);
   return g->device == file->st_dev && g->inode == file->st_ino &&
@@ -177,27 +172,27 @@ static loaded_grammar *find_grammar(void *handle) {
   return g;
 }
 
-/* A record is never changed or freed once it is in the list. */
-static int grammar_changed(void *handle) {
+static int grammar_changed(void *handle, const char *path) {
+  struct stat file;
+  int known = stat(path, &file) == 0;
   pthread_mutex_lock(&loaded_grammars_lock);
   loaded_grammar *g = find_grammar(handle);
+  int changed = g && !(known && same_file(g, &file));
   pthread_mutex_unlock(&loaded_grammars_lock);
-  struct stat file;
-  return g && !(grammar_file(g->language_function, &file) && same_file(g, &file));
+  return changed;
 }
 
 /* Only once a language is returned: a handle closed after a failed load can
    be reused for another object. Plain malloc, since the record lives as long
    as the process and is not tree-sitter's memory. */
-static void remember_grammar(void *handle, const void *language_function) {
+static void remember_grammar(void *handle, const char *path) {
   struct stat file;
-  if (!grammar_file(language_function, &file)) return;
+  if (stat(path, &file) != 0) return;
   pthread_mutex_lock(&loaded_grammars_lock);
   if (!find_grammar(handle)) {
     loaded_grammar *g = malloc(sizeof *g);
     if (g) {
       g->handle = handle;
-      g->language_function = language_function;
       g->device = file.st_dev;
       g->inode = file.st_ino;
       g->modified = modified_time(&file);
@@ -219,7 +214,7 @@ EXPORT const TSLanguage *chez_ts_language_load(const char *path, const char *sym
     snprintf(error, error_size, "%s", dlerror());
     return NULL;
   }
-  if (grammar_changed(handle)) {
+  if (grammar_changed(handle, path)) {
     snprintf(error, error_size,
              "the file has changed since it was loaded; load the rebuilt grammar from a new path");
     dlclose(handle);
@@ -235,7 +230,7 @@ EXPORT const TSLanguage *chez_ts_language_load(const char *path, const char *sym
   }
   const TSLanguage *result = language();
   if (result) {
-    remember_grammar(handle, (const void *)language);
+    remember_grammar(handle, path);
   } else {
     snprintf(error, error_size, "%s returned NULL", symbol);
   }
