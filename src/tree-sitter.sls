@@ -1390,8 +1390,10 @@
                   (%query-delete address))))
             (set! done? #t)
             query))
+        ;; Freed once: a guard's re-raise runs the winder again.
         (lambda ()
           (unless done?
+            (set! done? #t)
             (for-each %regex-free regexes)
             (%query-delete address))))))
 
